@@ -195,26 +195,161 @@ function normalizeSymbol(raw) {
   return s;
 }
 
-// Understands TradingView's export ("###Section,EXCH:SYM,...") and plain lists.
+// Understands TradingView's export ("###Section,EXCH:SYM,..."), plain ticker lists, and
+// lists of company names (a Screener export: "Abbott India", "Ahluwalia Contr.").
+// Returns { s } for tickers, { name } for company names (looked up before adding) and
+// { sec } for sections.
+//  - A cell with spaces is one company name, unless it is a run of upper-case tickers
+//    on a single line ("AAPL MSFT TSLA"), or contains EXCH:SYM tickers.
+//  - A single word is tried as a ticker first ("abb", "INFOSYS", "Infosys"); if no listing
+//    has that exact ticker, it is matched by company name instead (see pickBare).
+const TICKER_RE = /^[A-Z0-9][A-Z0-9:._\-!&/]*$/;
 function parseEntries(text) {
   const out = [];
   const seen = new Set();
-  String(text).split(/\r?\n|(?=###)/).forEach((line) => {
+  const lines = String(text).split(/\r?\n|(?=###)/).filter((l) => l.trim());
+  const onePerLine = lines.length > 1;
+  const addTicker = (tok) => {
+    const s = normalizeSymbol(tok);
+    if (s && !seen.has(s)) { seen.add(s); out.push({ s }); }
+  };
+  const addName = (name) => {
+    const key = name.toLowerCase();
+    if (name.length > 80 || seen.has(key)) return;
+    seen.add(key);
+    out.push({ name });
+  };
+  lines.forEach((line) => {
     line.split(/[,;\t]+/).forEach((part) => {
-      part = part.trim();
+      part = part.trim().replace(/^["']+|["']+$/g, '').trim();
       if (!part) return;
       if (part.startsWith('###')) {
         const name = part.slice(3).trim().slice(0, 60);   // same cap as typed names
         if (name) out.push({ sec: name });
         return;
       }
-      part.split(/\s+/).forEach((tok) => {
-        const s = normalizeSymbol(tok);
-        if (s && !seen.has(s)) { seen.add(s); out.push({ s }); }
-      });
+      if (/^\d*\.\d+$/.test(part)) return;               // a price or ratio column, not a symbol
+      const toks = part.split(/\s+/);
+      if (toks.length === 1) {
+        if (normalizeSymbol(part)) addTicker(part);
+        else if (/[a-z]/i.test(part)) addName(part);        // "Dr.Reddy's" is not a ticker shape
+        return;
+      }
+      const tickers = toks.every((t) => TICKER_RE.test(t)) && (!onePerLine || toks.some((t) => t.includes(':')));
+      if (tickers) toks.forEach(addTicker);
+      else if (/[a-z]/i.test(part)) addName(part.replace(/\s+/g, ' '));
     });
   });
   return out;
+}
+
+/* ---------- company names → symbols ----------
+ A name is looked up with TradingView's symbol search, preferring the exchange the
+ user's lists already use. A result only counts when its company name agrees with
+ what was typed: the first word must match, and at least two words when there are
+ two or more. Abbreviations still match by prefix ("Contr." → Contracts). */
+const NAME_STOP = new Set(['ltd', 'limited', 'the', 'inc', 'corp', 'plc', 'co']);
+// Words that don't tell companies apart, so "Reliance" can still be Reliance Industries.
+const NAME_GENERIC = new Set(['industries', 'india', 'technologies', 'technology', 'group', 'corporation', 'company', 'enterprises', 'holdings', 'international', 'global', 'systems', 'solutions', 'services', 'products']);
+const nameWords = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 1 && !NAME_STOP.has(w));
+function pickByName(name, results) {
+  const want = nameWords(name);
+  if (!want.length) return null;
+  // Every word has to match ("ICICI Pru Life" is not ICICI Prudential Asset Management);
+  // long names may miss one. No match is better than a wrong one: it gets reported.
+  const need = want.length >= 4 ? want.length - 1 : want.length;
+  const single = want.length === 1;
+  const companies = results.filter((r) => /^(stock|fund|dr|index|)$/.test(r.type || ''));   // not crypto, futures or data series
+  // A one-word name that starts several companies' names ("Tata") is ambiguous: only its
+  // exact ticker counts then.
+  const ambiguous = single && new Set(companies.filter((r) => r.type !== 'dr' && nameWords(r.desc)[0] === want[0]).map((r) => nameWords(r.desc).join(' '))).size > 1;
+  let best = null, bestScore = 0;
+  for (const r of companies) {
+    const have = nameWords(r.desc);
+    const tick = String(r.ticker || '').toLowerCase();
+    // The name has to start the same way as the company's: "Bank" is not "Nifty Bank Index".
+    // A one-word name must be the company's whole name, give or take a generic word
+    // ("Infosys" is Infosys Limited, "Reliance" is Reliance Industries), or its ticker:
+    // "Tata" is not Tata Steel, and "Bank" is neither Banka BioLoo nor Bank of India.
+    // A typed word matches a company word it abbreviates ("Contr." → Contracts), or one
+    // that differs only by an ending ("Chemicals" → Chemical); never "Abbott" → "ABB".
+    const like = (w, h) => h.startsWith(w) || (h.length >= 3 && w.startsWith(h) && w.length - h.length <= 2);
+    const first = want[0];
+    const whole = have[0] === first && have.slice(1).every((w) => NAME_GENERIC.has(w));
+    const anchored = tick === first || (!!have[0] && (single ? whole && !ambiguous : like(first, have[0])));
+    if (!anchored) continue;
+    // Exact words count double, so "Abbott India" prefers Abbott India over ABB India.
+    let matched = 0, score = 0;
+    for (const w of want) {
+      if (tick === w || have.includes(w)) { matched++; score += 2; }
+      else if (have.some((h) => like(w, h))) { matched++; score += 1; }
+    }
+    if (matched >= need && score > bestScore) { best = r; bestScore = score; }
+  }
+  return best;
+}
+// Screener-style short forms that aren't simple prefixes of the word ("Inds." is not the
+// start of "Industries"); prefixes such as "Fin." or "Tech" already match as they are.
+const NAME_ABBREV = {
+  inds: 'industries', engg: 'engineering', corpn: 'corporation', hsg: 'housing', svcs: 'services',
+  intl: 'international', mfg: 'manufacturing', bk: 'bank', hldg: 'holdings', hldgs: 'holdings',
+  mgmt: 'management', govt: 'government', natl: 'national',
+};
+const expandName = (name) => name.split(/[\s.]+/).filter(Boolean).map((w) => NAME_ABBREV[w.toLowerCase()] || w).join(' ');
+// A bare ticker's listing, in this order: the exact ticker on the usual exchange; a company
+// with that name there ("INFOSYS" → NSE:INFY, "NESTLE" → NSE:NESTLEIND rather than
+// Pakistan's NESTLE); the exact ticker elsewhere ("AAPL" → NASDAQ:AAPL); a name elsewhere.
+function pickBare(sym, res, pref) {
+  const exact = res.filter((r) => r.ticker.toUpperCase() === sym || r.ticker.toUpperCase() === tvSpelling(sym));
+  const usual = pref ? res.filter((r) => r.id.startsWith(pref + ':')) : [];
+  return (pref && exact.find((r) => r.id.startsWith(pref + ':')))
+    || (usual.length && pickByName(sym, usual))
+    || exact[0]
+    || pickByName(sym, res);
+}
+async function findByName(name, pref) {
+  const opts = { session: data.session };
+  const q = expandName(name);                             // "Bajaj Hsg.Fin." → "Bajaj Housing Fin"
+  let hit = pickByName(q, await TV.search(q, '', pref, opts));
+  if (!hit && pref) {                                     // not on the usual exchange: try all of them
+    await pause(SEARCH_GAP);
+    hit = pickByName(q, await TV.search(q, '', '', opts));
+  }
+  return hit;
+}
+// Turns { name } entries into { s } ones. Returns the entries to add, the names with no
+// confident match, and the names not looked up because TradingView asked us to wait.
+async function resolveNames(entries) {
+  const names = entries.filter((e) => e.name);
+  if (!names.length) return { entries, unmatched: [], skipped: [] };
+  const pref = preferredExchange();
+  const found = new Map(), unmatched = [], skipped = [];
+  const progress = names.length > 3
+    ? toast(`Looking up ${nf(0).format(names.length)} ${names.length === 1 ? 'company' : 'companies'}`, { type: 'info', description: 'Matching names to TradingView symbols', duration: Infinity })
+    : null;
+  let done = 0;
+  for (const e of names) {
+    if (limited()) { skipped.push(e.name); continue; }
+    try {
+      const hit = await findByName(e.name, pref);
+      if (hit) found.set(e.name, hit.id); else unmatched.push(e.name);
+    } catch (err) {
+      if (err instanceof TV.RateLimited) hitLimit();
+      skipped.push(e.name);                               // offline or throttled: not a "no match"
+    }
+    done++;
+    if (progress) updateToast(progress, { description: `${nf(0).format(done)} of ${nf(0).format(names.length)} looked up` });
+    await pause(SEARCH_GAP);
+  }
+  if (progress) dismissToast(progress);
+  const seen = new Set();
+  const out = [];
+  for (const e of entries) {
+    const s = e.name ? found.get(e.name) : e.s;
+    if (e.sec) out.push(e);
+    else if (s && !seen.has(s)) { seen.add(s); out.push({ s }); }
+  }
+  return { entries: out, unmatched, skipped };
 }
 
 function splitSymbol(s) {
@@ -344,7 +479,7 @@ async function validateAdded(syms, target = data.active) {
       if (stopped || limited()) { stopped = true; break; }
       const { exch, ticker } = splitSymbol(s);
       const res = await TV.search(ticker, '', exch, { session: data.session });
-      const hit = res.find((r) => r.id === s || r.id === tvSpelling(s));
+      const hit = res.find((r) => r.id === s || r.id === tvSpelling(s)) || pickByName(ticker, res.filter((r) => r.id.startsWith(exch + ':')));
       if (!hit) failed.push(s);
       else if (hit.id !== s) { renameSymbol(s, hit.id, hit.logos[0]); renamed++; }
       done.add(s);
@@ -354,9 +489,8 @@ async function validateAdded(syms, target = data.active) {
     const pref = preferredExchange();
     for (const s of bare) {
       if (stopped || limited()) { stopped = true; break; }
-      const res = await TV.search(s, '', '', { session: data.session });
-      const exact = res.filter((r) => r.ticker.toUpperCase() === s || r.ticker.toUpperCase() === tvSpelling(s));
-      const pick = (pref && exact.find((r) => r.id.startsWith(pref + ':'))) || exact[0];
+      const res = await TV.search(tvSpelling(s), '', '', { session: data.session });   // TradingView spells BAJAJ-AUTO as BAJAJ_AUTO
+      const pick = pickBare(s, res, pref);
       if (pick) { renameSymbol(s, pick.id, pick.logos[0]); renamed++; }
       else failed.push(s);
       tick(1);
@@ -397,10 +531,11 @@ function checkLater(syms, target, attempt = 1) {
 }
 
 // Copy symbols as "A, B, C" and confirm on the button itself.
-async function copyList(list, btn) {
+// Symbols copy as "A, B, C"; company names one per line, so they paste back in as names.
+async function copyList(list, btn, sep = ', ') {
   const label = btn.innerHTML;
   try {
-    await navigator.clipboard.writeText(list.join(', '));
+    await navigator.clipboard.writeText(list.join(sep));
     btn.innerHTML = `${ico('check')}<span>Copied</span>`;
     btn.classList.add('done');
   } catch {
@@ -410,25 +545,65 @@ async function copyList(list, btn) {
 }
 
 // Add typed / pasted / imported symbols, check them, then show one accurate result.
+// The symbols in a list or tag list, by its key ("list:<id>" / "tag:<colour>").
+function symbolsIn(key) {
+  if (key.startsWith('tag:')) return Object.keys(data.meta).filter((s) => data.meta[s].f === key.slice(4));
+  const l = data.lists.find((x) => 'list:' + x.id === key);
+  return l ? l.items.filter((i) => i.s).map((i) => i.s) : [];
+}
+
 async function addAndValidate(entries) {
-  const listName = src.name;
-  const res = addEntries(entries, { quiet: true });
   const target = data.active;
+  // Company names are matched to symbols first (this can take a while for long lists).
+  const names = await resolveNames(entries);
+  // A bare ticker next to the full symbol for it ("ABB" and "NSE:ABB", or a name that
+  // resolved to it) is the same stock: keep the full one.
+  const full = new Set(names.entries.filter((e) => e.s && e.s.includes(':')).map((e) => tvSpelling(tickerOf(e.s))));
+  entries = names.entries.filter((e) => !e.s || e.s.includes(':') || !full.has(tvSpelling(e.s)));
+  if (data.active !== target) {
+    // The user switched lists during the lookup: add to the list they added from.
+    if (!target.startsWith('tag:') && !data.lists.some((l) => 'list:' + l.id === target)) return;
+    switchTo(target);
+  }
+  const listName = src.name;
+  const before = new Set(symbolsIn(target));
+  const res = addEntries(entries, { quiet: true });
   const { failed, stopped, unchecked } = await validateAdded(res.syms, target);
   if (unchecked.length) checkLater(unchecked, target);
-  const ok = res.added - failed.length;
+  // Count what actually ended up new in the list: a bare ticker matched to a symbol that
+  // was already there (or to the same company as a name in the same paste) merges into it.
+  const okSyms = symbolsIn(target).filter((s) => !before.has(s));
+  const ok = okSyms.length;
+  const dupes = res.dupes + Math.max(0, res.added - failed.length - ok);
   if (res.overflow) toast('List is full', { type: 'error', description: `${plural(res.overflow, 'symbol')} weren't added. A list holds up to ${nf(0).format(MAX_ITEMS)}.` });
   if (ok > 0) {
-    const okSyms = res.syms.filter((x) => !failed.includes(x));
     toast(ok === 1 ? `Added ${tickerOf(okSyms[0])}` : `Added ${ok} symbols`, {
       type: 'success',
       description: stopped ? 'Some are still to be checked; that resumes on its own.'
-        : res.dupes ? `${plural(res.dupes, 'symbol')} already in ${listName}` : `to ${listName}`,
+        : dupes ? `${plural(dupes, 'symbol')} already in ${listName}` : `to ${listName}`,
     });
-  } else if (res.dupes && !failed.length && !res.overflow) {
-    toast(res.dupes === 1 ? 'Already in this list' : `All ${res.dupes} symbols are already in ${listName}`, { type: 'info' });
+  } else if (dupes && !failed.length && !res.overflow) {
+    toast(dupes === 1 ? 'Already in this list' : `All ${dupes} symbols are already in ${listName}`, { type: 'info' });
   }
   if (failed.length) reportNotAdded(failed);
+  if (names.unmatched.length) {
+    const n = names.unmatched.length;
+    toast(n === 1 ? `No match for “${names.unmatched[0]}”` : `${n} companies weren't matched`, {
+      type: 'error',
+      duration: 12000,
+      description: n === 1 ? "TradingView has no clear match for that name. Add it by its ticker." : "TradingView has no clear match for these names. Add them by their tickers.",
+      action: { label: n === 1 ? 'Copy name' : `Copy ${n} names`, icon: 'copy', onClick: (btn) => copyList(names.unmatched, btn, '\n') },
+    });
+  }
+  if (names.skipped.length) {
+    const n = names.skipped.length;
+    toast(`${n === 1 ? '1 company' : n + ' companies'} not looked up yet`, {
+      type: 'error',
+      duration: 12000,
+      description: limited() ? `TradingView asked us to slow down. Paste them again in ${fmtWait(backoffUntil - Date.now())}.` : "Couldn't reach TradingView. Paste them again when you're back online.",
+      action: { label: `Copy ${n === 1 ? 'name' : n + ' names'}`, icon: 'copy', onClick: (btn) => copyList(names.skipped, btn, '\n') },
+    });
+  }
 }
 
 function reportNotAdded(failed) {
@@ -784,10 +959,9 @@ async function resolveBareSymbols() {
   for (const sym of bare) {
     if (limited()) break;
     let res;
-    try { res = await TV.search(sym, '', '', { session: data.session }); }
+    try { res = await TV.search(tvSpelling(sym), '', '', { session: data.session }); }
     catch (e) { if (e instanceof TV.RateLimited) hitLimit(); break; }   // try again later
-    const exact = res.filter((r) => r.ticker.toUpperCase() === sym || r.ticker.toUpperCase() === tvSpelling(sym));
-    const pick = (pref && exact.find((r) => r.id.startsWith(pref + ':'))) || exact[0];
+    const pick = pickBare(sym, res, pref);
     if (pick) { renameSymbol(sym, pick.id, pick.logos[0]); fixed++; sinceRender++; }
     else {
       resolveFailed.add(sym);
@@ -1225,7 +1399,7 @@ async function runSearch() {
   const q = el.ssInput.value.trim();
   el.ssClear.hidden = !q;
   const seq = ++ssSeq;
-  const syms = parseEntries(q).filter((e) => e.s);
+  const syms = parseEntries(q).filter((e) => e.s || e.name);
   ssBulk = syms.length > 1 ? syms : null;
   if (!q) { ssResults = []; ssState = 'hint'; renderResults(); return; }
   if (ssBulk) { ssResults = []; ssState = 'bulk'; renderResults(); return; }
@@ -1270,7 +1444,7 @@ function renderResults() {
   if (ssState === 'hint') {
     html = '<div class="ss-empty">Search stocks, ETFs, crypto, forex, futures and indices.<small>Paste AAPL, MSFT, TSLA to add all three at once.</small></div>';
   } else if (ssState === 'bulk') {
-    html = `<button class="ss-bulk" data-act="bulk"><strong>Add ${ssBulk.length} symbols</strong><span>${esc(ssBulk.map((e) => e.s).join(', '))}</span></button>`;
+    html = `<button class="ss-bulk" data-act="bulk"><strong>Add ${ssBulk.length} symbols</strong><span>${esc(ssBulk.map((e) => e.s || e.name).join(', '))}</span></button>`;
   } else if (ssState === 'error') {
     html = `<div class="ss-empty">Couldn't reach TradingView search.<small>Check your connection, or add the symbol exactly as typed.</small><br><button class="link-btn" data-act="raw">Add “${q}” as typed</button></div>`;
   } else if (ssState === 'limited') {
@@ -1648,7 +1822,7 @@ function importFile(file) {
   const reader = new FileReader();
   reader.onload = () => {
     const entries = parseEntries(reader.result);
-    if (!entries.some((e) => e.s)) return toast('No symbols found in that file', { type: 'error' });
+    if (!entries.some((e) => e.s || e.name)) return toast('No symbols found in that file', { type: 'error' });
     addAndValidate(entries);
   };
   reader.readAsText(file);
@@ -2157,7 +2331,7 @@ el.footBtn.addEventListener('click', async () => { await TV.open(); scheduleSync
 document.addEventListener('paste', (e) => {
   if (e.target instanceof Element && e.target.matches('input, textarea')) return;
   const entries = parseEntries(e.clipboardData.getData('text'));
-  if (entries.some((x) => x.s)) { e.preventDefault(); addAndValidate(entries); }
+  if (entries.some((x) => x.s || x.name)) { e.preventDefault(); addAndValidate(entries); }
 });
 
 // Drag & drop a .txt file onto the panel

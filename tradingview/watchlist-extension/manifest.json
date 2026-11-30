@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Dockside",
   "description": "A bigger watchlist for TradingView. Docks beside the chart, holds up to 1,000 symbols per list, and switches the chart in place.",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "action": {
     "default_title": "Toggle Dockside (Alt+W)"
   },
