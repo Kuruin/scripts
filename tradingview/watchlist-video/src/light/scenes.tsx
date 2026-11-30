@@ -50,7 +50,7 @@ export const MeetScene: React.FC = () => {
   return (
     <AbsoluteFill style={{ alignItems: "center", justifyContent: "center" }}>
       <div style={{ position: "absolute", top: 250, fontFamily, fontSize: 22, color: L.text2, opacity: ease(frame, [0, 10], [0, 1]) }}>Introducing</div>
-      <TextReveal text="Meet Dockside" fontSize={84} fontWeight={700} />
+      <TextReveal text="Dockside" fontSize={84} fontWeight={700} />
     </AbsoluteFill>
   );
 };
@@ -221,54 +221,6 @@ export const MinimizeScene: React.FC = () => {
 /* 6 ---------- Scale: 1,000 per list ---------- */
 const CARDS = ["NIFTY", "SSWL", "RELIANCE", "TCS", "HDFCBANK", "ASAL", "YASHO", "INFY", "LT", "SBIN"].map((t) => staticFile(`cards/${t}.png`));
 export const ScaleScene: React.FC = () => <CountGrid from="39" to="1,000" noun="symbols in one list" cards={CARDS} background="transparent" />;
-
-/* 7 ---------- Install ---------- */
-const STEPS = [
-  { title: "Download the zip", body: "From GitHub Releases", code: "dockside-1.8.0.zip" },
-  { title: "Load it in Chrome", body: "Developer mode, Load unpacked", code: "chrome://extensions" },
-  { title: "Open any chart", body: "Press Alt+W to open the dock", code: "Alt + W" },
-];
-export const InstallScene: React.FC = () => {
-  const frame = useCurrentFrame();
-  const active = frame >= 104 ? 2 : frame >= 62 ? 1 : 0;
-  return (
-    <AbsoluteFill>
-      <Headline top={120}>Install in a minute.</Headline>
-      <div style={{ position: "absolute", left: 110, right: 110, top: 250, display: "flex", gap: 22, fontFamily }}>
-        {STEPS.map((st, i) => {
-          const t = ease(frame, [14 + i * 5, 32 + i * 5], [0, 1]);
-          const on = active === i;
-          return (
-            <div
-              key={st.title}
-              style={{
-                flex: 1,
-                height: 250,
-                borderRadius: 16,
-                padding: "26px 24px",
-                boxSizing: "border-box",
-                background: L.bg,
-                border: `1px solid ${on ? BRAND.accent : L.border}`,
-                boxShadow: on ? "0 0 0 3px rgba(11,127,134,.14)" : "0 1px 2px rgba(19,23,34,.06)",
-                display: "flex",
-                flexDirection: "column",
-                gap: 10,
-                opacity: t,
-                translate: `0px ${(1 - t) * 18}px`,
-              }}
-            >
-              <div style={{ flex: "0 0 auto", width: 34, height: 34, borderRadius: "50%", background: on ? BRAND.accent : L.bg2, color: on ? "#fff" : L.text2, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, fontWeight: 700 }}>{i + 1}</div>
-              <span style={{ fontSize: 26, fontWeight: 700, color: L.text, marginTop: 6 }}>{st.title}</span>
-              <span style={{ fontSize: 18, color: L.text2 }}>{st.body}</span>
-              <span style={{ marginTop: "auto", alignSelf: "flex-start", fontFamily: "ui-monospace, Consolas, monospace", fontSize: 16, color: on ? BRAND.accent : L.text2, background: on ? BRAND.accentSoft : L.bg2, padding: "6px 10px", borderRadius: 8 }}>{st.code}</span>
-            </div>
-          );
-        })}
-      </div>
-      <div style={{ position: "absolute", left: 0, right: 0, top: 556, textAlign: "center", fontFamily, fontSize: 20, color: L.text2, opacity: ease(frame, [120, 136], [0, 1]) }}>Works in Chrome and Brave.</div>
-    </AbsoluteFill>
-  );
-};
 
 /* 8 ---------- Star the repo ---------- */
 export const StarScene: React.FC = () => {
