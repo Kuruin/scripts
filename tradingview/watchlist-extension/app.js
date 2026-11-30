@@ -453,10 +453,14 @@ function removeSymbols(syms, key) {
   syms.forEach((s) => quoteCache.delete(s));
 }
 
+// Where an item is now. Tag lists are rebuilt on every refresh, so they are matched by
+// symbol; list items are the stored objects themselves.
+const indexOfItem = (it) => (src.kind === 'tag' ? src.items.findIndex((x) => x.s === it.s) : src.items.indexOf(it));
+
 // `item` is the item itself, not its index: by the time a removal runs (after the row's
 // exit animation) earlier removals may have shifted the indexes.
 function removeItem(it) {
-  const itemIdx = src.items.indexOf(it);
+  const itemIdx = it ? indexOfItem(it) : -1;
   if (!it || itemIdx < 0) return;   // already gone
   if (src.kind === 'tag') {
     setMeta(it.s, { f: '' });
@@ -721,6 +725,7 @@ function renderRows() {
     frag.appendChild(row);
   }
   el.rows.replaceChildren(frag);
+  markDrag();
   el.rows.querySelectorAll('.row.sym').forEach(fitRow);
   // A newly added symbol's first price; not while TradingView is failing or has asked us to wait.
   if (initialDone && !failStreak && !limited() && rendered.some((s) => s.includes(':') && !quoteCache.has(s))) scheduleQuotes(400);
@@ -1831,7 +1836,7 @@ function animateOut(row, done) {
 
 el.rows.addEventListener('click', (e) => {
   const row = e.target.closest('.row');
-  if (!row) return;
+  if (!row || isDropClick(e)) return;
   const idx = Number(row.dataset.idx);
   const it = src.items[idx];
   const actEl = e.target.closest('[data-act]');
@@ -1859,6 +1864,157 @@ el.rows.addEventListener('dblclick', (e) => {
   noteDraft = null;
   renderRows();
 });
+/* ---------- drag to reorder ----------
+ Press on a row and move: the row lifts, a line shows where it will land, and the
+ list scrolls near its edges. A section carries its symbols with it. Off while the
+ filter is narrowing the view (its rows are not contiguous). Rows are re-rendered
+ while scrolling, so the pointer is captured by the viewport, not the row. */
+let drag = null;
+// Where and when the last drag ended: the click the browser fires for the drop itself is
+// ignored, but a new click anywhere else (or a moment later) still switches the chart.
+let drop = { at: 0, x: 0, y: 0 };
+const isDropClick = (e) => performance.now() - drop.at < 250 && Math.abs(e.clientX - drop.x) < 6 && Math.abs(e.clientY - drop.y) < 6;
+const canReorder = () => !el.searchInput.value.trim() && !editingSym && (src.kind === 'list' || src.kind === 'tag');
+
+// The item range a drag carries: a symbol alone, or a section header with its symbols.
+function blockOf(idx) {
+  const items = src.items;
+  if (src.kind !== 'list' || !items[idx].sec) return [idx, idx + 1];
+  let end = idx + 1;
+  while (end < items.length && !items[end].sec) end++;
+  return [idx, end];
+}
+
+// Move the block starting at `fromIdx` to just before item `beforeIdx` (or the end).
+// Returns the block's new start index, or -1 if nothing moved.
+function reorder(fromIdx, beforeIdx) {
+  const [a, b] = blockOf(fromIdx);
+  if (beforeIdx >= a && beforeIdx <= b) return -1;   // dropped onto itself
+  const items = src.items;
+  const block = items.slice(a, b);
+  const rest = items.slice(0, a).concat(items.slice(b));
+  const at = beforeIdx > a ? beforeIdx - (b - a) : beforeIdx;
+  rest.splice(at, 0, ...block);
+  if (src.kind === 'tag') {
+    const base = Date.now();   // tag lists are ordered by when each symbol was tagged
+    rest.forEach((it, i) => { data.meta[it.s].ft = base + i; });
+  } else {
+    src.list.items = rest;
+  }
+  scheduleSave();
+  refresh();
+  return at;
+}
+
+const contentY = (clientY) => clientY - el.viewport.getBoundingClientRect().top + el.viewport.scrollTop;
+
+// The gap nearest to y: before view[vi], or after the last row when vi === view.length.
+// A section only lands before another section (or at the end): dropped mid-section it
+// would take over the symbols below it.
+function dropTarget(y, isSection) {
+  let vi = rowAt(y);
+  if (vi < view.length && y > (tops[vi] + tops[vi + 1]) / 2) vi++;
+  vi = Math.min(vi, view.length);
+  if (isSection) while (vi < view.length && !src.items[view[vi]].sec) vi++;
+  return { vi, before: vi < view.length ? view[vi] : src.items.length };
+}
+
+function updateDrag() {
+  const y = contentY(drag.clientY);
+  drag.ghost.style.transform = `translateY(${Math.round(y - drag.grab)}px)`;
+  // The list may have changed under the drag (a sync from another tab): find the item again.
+  const idx = indexOfItem(drag.item);
+  if (idx < 0) { finishDrag(false); return; }
+  drag.block = blockOf(idx);
+  const t = dropTarget(y, drag.isSection);
+  const valid = !(t.before >= drag.block[0] && t.before <= drag.block[1]);
+  drag.target = valid ? t : null;
+  drag.line.hidden = !valid;
+  if (valid) drag.line.style.transform = `translateY(${tops[t.vi] - 1}px)`;
+}
+
+function startDrag(e) {
+  try { el.viewport.setPointerCapture(drag.id); } catch (err) {}   // the pointer may already be gone
+  drag.started = true;
+  drag.item = src.items[drag.idx];
+  drag.isSection = src.kind === 'list' && !!drag.item.sec;
+  drag.block = blockOf(drag.idx);
+  drag.grab = contentY(e.clientY) - tops[drag.vi];
+  drag.ghost = drag.row.cloneNode(true);
+  drag.ghost.classList.add('drag-ghost');
+  drag.ghost.classList.remove('active', 'current');
+  drag.line = document.createElement('div');
+  drag.line.className = 'drop-line';
+  el.viewport.append(drag.ghost, drag.line);
+  el.viewport.classList.add('reordering');
+  closePops();
+  markDrag();
+  // Scroll while the pointer is held near the top or bottom edge.
+  const tick = () => {
+    if (!drag || !drag.started) return;
+    const r = el.viewport.getBoundingClientRect();
+    const edge = 40;
+    const over = drag.clientY < r.top + edge ? drag.clientY - (r.top + edge) : drag.clientY > r.bottom - edge ? drag.clientY - (r.bottom - edge) : 0;
+    if (over) { el.viewport.scrollTop += Math.max(-18, Math.min(18, over / 2)); updateDrag(); }
+    if (drag) drag.raf = requestAnimationFrame(tick);   // updateDrag may have ended the drag
+  };
+  drag.raf = requestAnimationFrame(tick);
+}
+
+function finishDrag(commit) {
+  const d = drag;
+  drag = null;
+  if (!d || !d.started) return;
+  cancelAnimationFrame(d.raf);
+  d.ghost.remove();
+  d.line.remove();
+  el.viewport.classList.remove('reordering');
+  try { el.viewport.releasePointerCapture(d.id); } catch (err) {}
+  drop = { at: performance.now(), x: d.clientX, y: d.clientY };
+  let at = -1;
+  const idx = commit ? indexOfItem(d.item) : -1;
+  if (idx >= 0) {
+    const [a, b] = blockOf(idx);
+    const t = dropTarget(contentY(d.clientY), d.isSection);
+    if (!(t.before >= a && t.before <= b)) at = reorder(idx, t.before);
+  }
+  if (at >= 0) { activeIdx = view.indexOf(at); ensureVisible(activeIdx); }
+  renderRows();
+}
+
+// Dim the rows being carried (they are re-created on every render).
+function markDrag() {
+  if (!drag || !drag.started) return;
+  el.rows.querySelectorAll('.row').forEach((r) => {
+    const i = Number(r.dataset.idx);
+    r.classList.toggle('drag-src', i >= drag.block[0] && i < drag.block[1]);
+  });
+}
+
+el.viewport.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !canReorder()) return;
+  const row = e.target.closest('.row');
+  if (!row || e.target.closest('[data-act], input')) return;
+  drag = { id: e.pointerId, startY: e.clientY, clientY: e.clientY, clientX: e.clientX, idx: Number(row.dataset.idx), vi: Number(row.dataset.vi), row, started: false };
+});
+el.viewport.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  if (!(e.buttons & 1)) { if (drag.started) finishDrag(true); else drag = null; return; }   // released outside the panel
+  drag.clientY = e.clientY;
+  drag.clientX = e.clientX;
+  if (!drag.started) {
+    if (Math.abs(e.clientY - drag.startY) < 6) return;   // still a click
+    startDrag(e);
+  }
+  updateDrag();
+});
+el.viewport.addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.id) finishDrag(true); });
+el.viewport.addEventListener('pointercancel', () => finishDrag(false));
+el.viewport.addEventListener('lostpointercapture', () => { if (drag && drag.started) finishDrag(false); });
+window.addEventListener('keydown', (e) => {
+  if (drag && drag.started && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishDrag(false); }
+}, true);
+
 el.rows.addEventListener('keydown', (e) => {
   if (!e.target.classList.contains('note-input')) return;
   e.stopPropagation();
@@ -1887,6 +2043,16 @@ el.viewport.addEventListener('keydown', (e) => {
   const k = e.key;
   const page = Math.max(1, Math.floor(el.viewport.clientHeight / SYM_H) - 1);
   const base = activeIdx < 0 ? Math.max(0, view.indexOf(currentItemIdx)) : activeIdx;
+  // Alt+↑ / Alt+↓ move the selected symbol one row (the keyboard way to reorder).
+  if (e.altKey && (k === 'ArrowDown' || k === 'ArrowUp')) {
+    e.preventDefault();
+    if (activeIdx < 0 || !canReorder() || src.items[view[activeIdx]].sec) return;
+    const before = k === 'ArrowUp' ? view[activeIdx - 1] : activeIdx + 1 < view.length ? (view[activeIdx + 2] ?? src.items.length) : undefined;
+    if (before === undefined) return;
+    const at = reorder(view[activeIdx], before);
+    if (at >= 0) { activeIdx = view.indexOf(at); ensureVisible(activeIdx); renderRows(); }
+    return;
+  }
   if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); moveSel(k === 'ArrowDown' ? 1 : -1); }
   else if (k === ' ') { e.preventDefault(); moveSel(e.shiftKey ? -1 : 1); }
   else if (k === 'PageDown') { e.preventDefault(); selectAt(base + page, 1); }

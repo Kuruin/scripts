@@ -46,6 +46,7 @@ Each row shows the ticker on the left and the price over its change (points and 
 - **Notes**: double-click a row. The note shows under the ticker.
 - **Filter** (magnifier or Ctrl+F) narrows the current list by symbol, company name or note. Esc closes it.
 - **Sort** (⋯ menu): A to Z, newest first, oldest first. Sections keep their place.
+- **Reorder by dragging**: press on a symbol and drag it to a new spot; a line shows where it will land, and the list scrolls when you hold near its top or bottom. Drag a section header to move the whole section with its symbols. **Esc** cancels. From the keyboard, **Alt+↑ / Alt+↓** move the selected symbol. Works in lists and tag lists; turned off while the filter is in use.
 
 ### Keyboard
 

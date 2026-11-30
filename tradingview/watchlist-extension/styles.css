@@ -376,6 +376,15 @@ html.embed .hdr { height: 40px; }
 /* ---------- motion that earns its place ---------- */
 /* A removed row fades and settles instead of vanishing. */
 .row.removing { opacity: 0; transform-origin: left center; transition: opacity 140ms ease; pointer-events: none; }
+
+/* drag to reorder */
+.viewport.reordering, .viewport.reordering .row { cursor: grabbing; }
+.viewport.reordering .row:hover { background: transparent; }
+.row.drag-src { opacity: .3; }
+.row.drag-ghost { z-index: 5; top: 0; left: 4px; right: 4px; border-radius: 6px; background: var(--pop); box-shadow: var(--shadow); pointer-events: none; }
+.row.drag-ghost .del, .row.drag-ghost::before { display: none; }
+.drop-line { position: absolute; left: 6px; right: 6px; top: 0; height: 2px; border-radius: 1px; background: var(--accent); z-index: 6; pointer-events: none; }
+.drop-line[hidden] { display: none; }
 /* Toasts leave the way they came, faster than they arrived. */
 /* Dialog backdrop fades with the box. */
 .dlg:not([hidden]) { animation: fade-only 150ms ease; }
