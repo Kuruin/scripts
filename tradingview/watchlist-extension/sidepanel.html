@@ -128,9 +128,12 @@
   <section id="ss" class="ss" hidden>
     <div class="ss-head">
       <span class="ss-title">Add symbol</span>
-      <span id="ssTarget" class="ss-target"></span>
+      <div class="ss-target-wrap">
+        <button id="ssTarget" class="ss-target" aria-haspopup="menu" aria-expanded="false"><span id="ssTargetName" class="ss-target-name"></span><svg class="ic"><use href="#i-chev"/></svg></button>
+      </div>
       <button id="ssClose" class="icon-btn sm" title="Close (Esc)"><svg class="ic"><use href="#i-x"/></svg></button>
     </div>
+    <div id="ssMenu" class="list-menu pop" role="menu" hidden></div>
     <div class="ss-input">
       <svg class="ic ss-input-ic"><use href="#i-search"/></svg>
       <input id="ssInput" type="text" placeholder="Symbol, ISIN, or CUSIP" spellcheck="false" autocomplete="off">

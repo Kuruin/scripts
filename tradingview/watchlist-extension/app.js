@@ -153,14 +153,16 @@ function tagCount(tag) {
   for (const s in data.meta) if (data.meta[s].f === tag) n++;
   return n;
 }
+const keyExists = (key) => key.startsWith('tag:') || data.lists.some((l) => 'list:' + l.id === key);
 const symbolCount = (items) => items.reduce((n, it) => n + (it.s ? 1 : 0), 0);
 
-function computeSource() {
-  if (data.active.startsWith('tag:')) {
-    const tag = data.active.slice(4);
+// A list or tag list by its key ("list:<id>" / "tag:<colour>"); the one on screen by default.
+function computeSource(key = data.active) {
+  if (key.startsWith('tag:')) {
+    const tag = key.slice(4);
     return { kind: 'tag', tag, items: tagItems(tag), name: TAG[tag].name + ' list', color: TAG[tag].color };
   }
-  const list = data.lists.find((l) => 'list:' + l.id === data.active) || data.lists[0];
+  const list = data.lists.find((l) => 'list:' + l.id === key) || data.lists[0];
   return { kind: 'list', list, items: list.items, name: list.name, color: list.color || LIST_COLORS[0] };
 }
 
@@ -173,7 +175,7 @@ const el = {
   searchRow: $('searchRow'), searchInput: $('searchInput'), filterCount: $('filterCount'),
   viewport: $('viewport'), spacer: $('spacer'), rows: $('rows'), empty: $('empty'),
   footDot: $('footDot'), footText: $('footText'), count: $('count'), footBtn: $('footBtn'),
-  ss: $('ss'), ssTarget: $('ssTarget'), ssClose: $('ssClose'), ssInput: $('ssInput'), ssClear: $('ssClear'),
+  ss: $('ss'), ssTarget: $('ssTarget'), ssTargetName: $('ssTargetName'), ssMenu: $('ssMenu'), ssClose: $('ssClose'), ssInput: $('ssInput'), ssClear: $('ssClear'),
   ssTabs: $('ssTabs'), ssTabsWrap: $('ssTabsWrap'), ssTabsPrev: $('ssTabsPrev'), ssTabsNext: $('ssTabsNext'),
   ssBar: $('ssBar'), ssResults: $('ssResults'),
   flagPop: $('flagPop'),
@@ -391,21 +393,22 @@ const askText = (title, value = '', okText = 'Save') => openDialog({ title, inpu
 const askConfirm = (title, message, okText = 'Delete') => openDialog({ title, message, okText, danger: true });
 
 /* ---------- actions ---------- */
-function addEntries(entries, { quiet = false } = {}) {
+function addEntries(entries, { quiet = false, target = data.active } = {}) {
+  const to = computeSource(target);
   let dupes = 0, overflow = 0, sections = 0;
   const addedSyms = [], dupeSyms = [];
   const now = Date.now();
-  if (src.kind === 'tag') {
-    let count = src.items.length;
+  if (to.kind === 'tag') {
+    let count = to.items.length;
     for (const e of entries) {
       if (!e.s) continue;
-      if (meta(e.s).f === src.tag) { dupes++; dupeSyms.push(e.s); continue; }
+      if (meta(e.s).f === to.tag) { dupes++; dupeSyms.push(e.s); continue; }
       if (count >= MAX_ITEMS) { overflow++; continue; }
-      setMeta(e.s, { f: src.tag, ft: now + addedSyms.length });
+      setMeta(e.s, { f: to.tag, ft: now + addedSyms.length });
       addedSyms.push(e.s); count++;
     }
   } else {
-    const list = src.list;
+    const list = to.list;
     const existing = new Set(list.items.filter((i) => i.s).map((i) => i.s));
     let count = existing.size;
     for (const e of entries) {
@@ -424,7 +427,7 @@ function addEntries(entries, { quiet = false } = {}) {
     if (overflow) {
       toast('List is full', { type: 'error', description: `${plural(overflow, 'symbol')} weren't added. A list holds up to ${nf(0).format(MAX_ITEMS)}.` });
     } else if (!added && dupes) {
-      toast(dupes === 1 ? `${tickerOf(dupeSyms[0])} is already in ${src.name}` : `All ${dupes} symbols are already in ${src.name}`, { type: 'info' });
+      toast(dupes === 1 ? `${tickerOf(dupeSyms[0])} is already in ${to.name}` : `All ${dupes} symbols are already in ${to.name}`, { type: 'info' });
     } else if (added) {
       const extra = [];
       if (dupes) extra.push(`${plural(dupes, 'symbol')} already in the list`);
@@ -552,22 +555,17 @@ function symbolsIn(key) {
   return l ? l.items.filter((i) => i.s).map((i) => i.s) : [];
 }
 
-async function addAndValidate(entries) {
-  const target = data.active;
+async function addAndValidate(entries, target = data.active) {
   // Company names are matched to symbols first (this can take a while for long lists).
   const names = await resolveNames(entries);
   // A bare ticker next to the full symbol for it ("ABB" and "NSE:ABB", or a name that
   // resolved to it) is the same stock: keep the full one.
   const full = new Set(names.entries.filter((e) => e.s && e.s.includes(':')).map((e) => tvSpelling(tickerOf(e.s))));
   entries = names.entries.filter((e) => !e.s || e.s.includes(':') || !full.has(tvSpelling(e.s)));
-  if (data.active !== target) {
-    // The user switched lists during the lookup: add to the list they added from.
-    if (!target.startsWith('tag:') && !data.lists.some((l) => 'list:' + l.id === target)) return;
-    switchTo(target);
-  }
-  const listName = src.name;
+  if (!keyExists(target)) return;   // the list was deleted during the lookup
+  const listName = computeSource(target).name;
   const before = new Set(symbolsIn(target));
-  const res = addEntries(entries, { quiet: true });
+  const res = addEntries(entries, { quiet: true, target });
   const { failed, stopped, unchecked } = await validateAdded(res.syms, target);
   if (unchecked.length) checkLater(unchecked, target);
   // Count what actually ended up new in the list: a bare ticker matched to a symbol that
@@ -583,7 +581,7 @@ async function addAndValidate(entries) {
         : dupes ? `${plural(dupes, 'symbol')} already in ${listName}` : `to ${listName}`,
     });
   } else if (dupes && !failed.length && !res.overflow) {
-    toast(dupes === 1 ? 'Already in this list' : `All ${dupes} symbols are already in ${listName}`, { type: 'info' });
+    toast(dupes === 1 ? `Already in ${listName}` : `All ${dupes} symbols are already in ${listName}`, { type: 'info' });
   }
   if (failed.length) reportNotAdded(failed);
   if (names.unmatched.length) {
@@ -775,6 +773,8 @@ function refresh() {
   computeCurrentIdx();
   buildView();
   if (!el.listMenu.hidden) renderListMenu();
+  if (!el.flagPop.hidden) renderFlagPop();
+  if (!el.ss.hidden) renderSsTarget();
 }
 
 function renderListBar() {
@@ -890,7 +890,7 @@ function renderRows() {
         ? `<span class="name note">${esc(m.n)}</span>`
         : q && q.missing ? `<span class="name">No data from TradingView</span>` : '';
     row.innerHTML =
-      `<button class="flag${m.f ? ' set' : ''}" data-act="flag" title="${m.f ? 'In ' + TAG[m.f].name + ' list' : 'Tag this symbol'}">${bookmarkSvg(tagColor)}</button>` +
+      `<button class="flag${m.f ? ' set' : ''}" data-act="flag" title="${m.f ? 'In ' + TAG[m.f].name + ' list · tag or add to a list' : 'Tag or add to a list'}">${bookmarkSvg(tagColor)}</button>` +
       avatarHtml(it.s, ticker, q) +
       `<span class="body">` +
         `<span class="left"><span class="sym-line"><span class="sym">${esc(ticker)}</span>${exch ? `<span class="ex-badge" title="${esc(exch)}">${esc(exch)}</span>` : ''}</span>${sub}</span>` +
@@ -944,6 +944,7 @@ function renameSymbol(from, to, logo) {
   delete data.logos[from];
   quoteCache.delete(from);
   if (currentSym === from) currentSym = to;
+  if (flagPopSym === from) flagPopSym = to;
 }
 async function resolveBareSymbols() {
   if (resolving || limited()) return;
@@ -1332,36 +1333,84 @@ function switchTo(key) {
   el.viewport.focus({ preventScroll: true });
 }
 
-/* ---------- tag picker for a row ---------- */
+/* ---------- tags and lists for a row ----------
+ Opened by the bookmark on a row, or by right-clicking the row. Picking a tag
+ or a list closes it; it stays open only when the list is full, to pick another. */
 let flagPopSym = null;
-function openFlagPop(sym, anchor) {
+function renderFlagPop() {
+  const sym = flagPopSym;
+  const cur = meta(sym).f || '';
+  const focused = el.flagPop.contains(document.activeElement) ? document.activeElement.dataset.list : null;
+  const scroll = el.flagPop.querySelector('.fp-lists')?.scrollTop || 0;
+  el.flagPop.innerHTML =
+    '<div class="fp-tags">' +
+      TAGS.map((t) => `<button data-tag="${t.id}" class="${cur === t.id ? 'active' : ''}" title="${t.name} list">${bookmarkSvg(t.color)}</button>`).join('') +
+      `<button data-tag="" title="Remove tag">${ICON.ban}</button>` +
+    '</div><hr class="lm-sep">' +
+    `<div class="lm-label">Add ${esc(tickerOf(sym))} to</div><div class="fp-lists">` +
+    data.lists.map((l) => {
+      const on = l.items.some((i) => i.s === sym);
+      return `<button class="lm-item" role="menuitemcheckbox" aria-checked="${on}" data-list="${esc(l.id)}" title="${on ? 'Remove from' : 'Add to'} ${esc(l.name)}">` +
+        `<span class="lm-dot" style="background:${esc(l.color || LIST_COLORS[0])}"></span><span class="lm-name">${esc(l.name)}</span>` +
+        `<span class="lm-check">${on ? ICON.check : ''}</span></button>`;
+    }).join('') +
+    `</div><button class="lm-item lm-new" data-act="newList">${ICON.plus}<span class="lm-name">New list</span></button>`;
+  el.flagPop.querySelector('.fp-lists').scrollTop = scroll;
+  if (focused) [...el.flagPop.querySelectorAll('[data-list]')].find((b) => b.dataset.list === focused)?.focus({ preventScroll: true });
+}
+// `r` is what the popup opens from: the bookmark's box, or the pointer for a right-click.
+function openFlagPop(sym, r) {
   closePops();
   flagPopSym = sym;
-  const cur = meta(sym).f || '';
-  el.flagPop.innerHTML =
-    TAGS.map((t) => `<button data-tag="${t.id}" class="${cur === t.id ? 'active' : ''}" title="${t.name} list">${bookmarkSvg(t.color)}</button>`).join('') +
-    `<button data-tag="" title="Remove tag">${ICON.ban}</button>`;
+  renderFlagPop();
   el.flagPop.hidden = false;
-  const r = anchor.getBoundingClientRect();
   const w = el.flagPop.offsetWidth, h = el.flagPop.offsetHeight;
-  const left = Math.min(Math.max(4, r.left - 4), window.innerWidth - w - 4);
+  const left = Math.min(Math.max(4, r.left - 4), Math.max(4, window.innerWidth - w - 4));
   let top = r.bottom + 4;
   if (top + h > window.innerHeight - 4) top = r.top - h - 4;
+  if (top < 4) top = Math.max(4, window.innerHeight - h - 4);   // fits neither below nor above
   el.flagPop.style.left = left + 'px';
   el.flagPop.style.top = top + 'px';
 }
-el.flagPop.addEventListener('click', (e) => {
+// Put a symbol in a list, or take it out if it's already there. The list on screen stays put.
+// False if the list is full.
+function toggleInList(sym, id) {
+  const l = data.lists.find((x) => x.id === id);
+  if (!l) return true;
+  if (l.items.some((i) => i.s === sym)) {
+    l.items = l.items.filter((i) => i.s !== sym);
+    scheduleSave();
+    refresh();
+    toast(`Removed ${tickerOf(sym)}`, { description: `from ${l.name}` });
+    return true;
+  }
+  const res = addEntries([{ s: sym }], { quiet: true, target: 'list:' + id });
+  if (res.overflow) toast(`${tickerOf(sym)} wasn't added`, { type: 'error', description: `${l.name} is full. A list holds up to ${nf(0).format(MAX_ITEMS)} symbols.` });
+  else toast(`Added ${tickerOf(sym)}`, { type: 'success', description: `to ${l.name}` });
+  return !res.overflow;
+}
+el.flagPop.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b || !flagPopSym) return;
-  setTag(flagPopSym, b.dataset.tag);
+  const sym = flagPopSym;
+  if (b.dataset.list && !toggleInList(sym, b.dataset.list)) return;
   el.flagPop.hidden = true;
   flagPopSym = null;
+  el.viewport.focus({ preventScroll: true });
+  if (b.dataset.list) return;
+  if (b.dataset.act === 'newList') {
+    const l = await createList();
+    if (l) toggleInList(sym, l.id);
+    return;
+  }
+  setTag(sym, b.dataset.tag);
 });
 
 function closePops() {
   el.menu.hidden = true;
   closeListMenu();
   el.flagPop.hidden = true;
+  closeSsMenu();
 }
 
 /* ---------- symbol search (TradingView style) ---------- */
@@ -1372,12 +1421,64 @@ let ssSeq = 0;
 let ssTimer = null;
 let ssState = 'hint';         // hint | loading | ok | empty | error | bulk
 let ssBulk = null;
+let ssTo = '';                // key of the list that results are added to
+
+// The list being added to. It starts as the one on screen; if it has since been deleted
+// (from another window), fall back to the one on screen.
+function ssDest() {
+  if (!ssTo || !keyExists(ssTo)) ssTo = data.active;
+  return computeSource(ssTo);
+}
+function renderSsTarget() {
+  const to = ssDest();
+  el.ssTargetName.textContent = 'to ' + to.name;
+  el.ssTarget.title = `Adding to ${to.name} · choose another list`;
+  if (!el.ssMenu.hidden) renderSsMenu();
+}
+function renderSsMenu() {
+  const item = (key, name, mark, n) =>
+    `<button class="lm-item${key === ssTo ? ' active' : ''}" role="menuitemradio" aria-checked="${key === ssTo}" data-key="${esc(key)}">` +
+    `${mark}<span class="lm-name">${esc(name)}</span><span class="lm-count">${nf(0).format(n)}</span></button>`;
+  el.ssMenu.innerHTML =
+    '<div class="lm-label">Add to</div>' +
+    data.lists.map((l) => item('list:' + l.id, l.name, `<span class="lm-dot" style="background:${esc(l.color || LIST_COLORS[0])}"></span>`, symbolCount(l.items))).join('') +
+    `<button class="lm-item lm-new" data-act="newList">${ICON.plus}<span class="lm-name">New list</span></button>` +
+    '<hr class="lm-sep"><div class="lm-label">Tags</div>' +
+    TAGS.map((t) => item('tag:' + t.id, t.name + ' list', bookmarkSvg(t.color), tagCount(t.id))).join('');
+}
+function closeSsMenu() {
+  el.ssMenu.hidden = true;
+  el.ssTarget.setAttribute('aria-expanded', 'false');
+}
+function setSsTarget(key) {
+  ssTo = key;
+  closeSsMenu();
+  renderSsTarget();
+  renderResults();   // the ticks show what is already in the chosen list
+  el.ssInput.focus();
+}
+el.ssTarget.addEventListener('click', () => {
+  if (!el.ssMenu.hidden) { closeSsMenu(); el.ssInput.focus(); return; }
+  renderSsMenu();
+  el.ssMenu.hidden = false;
+  el.ssTarget.setAttribute('aria-expanded', 'true');
+  el.ssMenu.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+});
+el.ssMenu.addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.key) { setSsTarget(b.dataset.key); return; }
+  closeSsMenu();
+  const l = await createList();
+  if (l) setSsTarget('list:' + l.id); else el.ssInput.focus();
+});
 
 function openSearch(q = '', { instant = false } = {}) {
   el.ss.classList.toggle('instant', instant);   // keyboard-opened: no animation
   closePops();
   el.ss.hidden = false;
-  el.ssTarget.textContent = 'to ' + src.name;
+  ssTo = data.active;
+  renderSsTarget();
   el.ssInput.value = q;
   renderTabs();
   updateTabArrows();
@@ -1386,6 +1487,7 @@ function openSearch(q = '', { instant = false } = {}) {
   el.ssInput.setSelectionRange(q.length, q.length);
 }
 function closeSearch() {
+  closeSsMenu();
   el.ss.hidden = true;
   el.viewport.focus({ preventScroll: true });
 }
@@ -1422,9 +1524,8 @@ async function runSearch() {
   el.ssResults.scrollTop = 0;
 }
 
-function inCurrent(sym) {
-  return src.kind === 'tag' ? meta(sym).f === src.tag : src.items.some((it) => it.s === sym);
-}
+// Symbols already in the list being added to.
+const inTarget = () => { ssDest(); return new Set(symbolsIn(ssTo)); };
 
 function logoHtml(r) {
   const letter = esc((r.ticker || '?')[0]);
@@ -1452,8 +1553,9 @@ function renderResults() {
   } else if (ssState === 'empty') {
     html = `<div class="ss-empty">No symbols match “${q}”.<br><button class="link-btn" data-act="raw">Add “${q}” as typed</button></div>`;
   } else {
+    const have = inTarget();
     html = ssResults.map((r, i) => {
-      const added = inCurrent(r.id);
+      const added = have.has(r.id);
       const flag = r.flag ? `<img src="${esc(r.flag)}" alt="">` : '';
       return (
         `<div class="ss-row${i === ssHl ? ' hl' : ''}${added ? ' added' : ''}" data-i="${i}" title="${esc(r.id)}">` +
@@ -1472,11 +1574,12 @@ function renderResults() {
 function addResult(i) {
   const r = ssResults[i];
   if (!r) return;
-  if (inCurrent(r.id)) { toast(`${r.ticker} is already in ${src.name}`, { type: 'info' }); return; }
+  const to = ssDest();
+  if (inTarget().has(r.id)) { toast(`${r.ticker} is already in ${to.name}`, { type: 'info' }); return; }
   data.logos[r.id] = r.logos[0] || '';
-  const res = addEntries([{ s: r.id }], { quiet: true });
-  if (res.overflow) toast(`${r.ticker} wasn't added`, { type: 'error', description: `${src.name} is full. A list holds up to ${nf(0).format(MAX_ITEMS)} symbols.` });
-  else toast(`Added ${r.ticker}`, { type: 'success', description: `to ${src.name}` });
+  const res = addEntries([{ s: r.id }], { quiet: true, target: ssTo });
+  if (res.overflow) toast(`${r.ticker} wasn't added`, { type: 'error', description: `${to.name} is full. A list holds up to ${nf(0).format(MAX_ITEMS)} symbols.` });
+  else toast(`Added ${r.ticker}`, { type: 'success', description: `to ${to.name}` });
   renderResults();
   el.ssInput.focus();
   el.ssInput.select();
@@ -1485,7 +1588,8 @@ function addResult(i) {
 function addRaw() {
   const entries = parseEntries(el.ssInput.value);
   if (!entries.length) return toast('Enter a symbol like AAPL or NASDAQ:AAPL', { type: 'info' });
-  addAndValidate(entries);
+  ssDest();
+  addAndValidate(entries, ssTo);
   el.ssInput.value = '';
   runSearch();
   el.ssInput.focus();
@@ -1525,7 +1629,7 @@ el.ssInput.addEventListener('keydown', async (e) => {
     if (ssTimer) { clearTimeout(ssTimer); ssTimer = null; await runSearch(); }
     if (ssState === 'ok') addResult(ssHl);
     else if (ssState === 'bulk' || ssState === 'empty' || ssState === 'error') addRaw();
-  } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSearch(); }
+  } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (el.ssMenu.hidden) closeSearch(); else closeSsMenu(); }
 });
 // Multi-line pastes (TradingView exports) are added directly, keeping sections.
 el.ssInput.addEventListener('paste', (e) => {
@@ -1534,7 +1638,8 @@ el.ssInput.addEventListener('paste', (e) => {
   const entries = parseEntries(text);
   if (!entries.length) return;
   e.preventDefault();
-  addAndValidate(entries);
+  ssDest();
+  addAndValidate(entries, ssTo);
 });
 el.ssClear.addEventListener('click', () => { el.ssInput.value = ''; runSearch(); el.ssInput.focus(); });
 el.ssClose.addEventListener('click', closeSearch);
@@ -1829,13 +1934,19 @@ function importFile(file) {
 }
 
 /* ---------- list management ---------- */
-async function newList() {
-  closePops();
+// Ask for a name and create an empty list, without switching to it. Null if cancelled.
+async function createList() {
   const name = await askText('New list', `List ${data.lists.length + 1}`, 'Create');
-  if (!name) return;
+  if (!name) return null;
   const l = { id: uid(), name, color: LIST_COLORS[data.lists.length % LIST_COLORS.length], items: [] };
   data.lists.push(l);
-  switchTo('list:' + l.id);
+  scheduleSave();
+  return l;
+}
+async function newList() {
+  closePops();
+  const l = await createList();
+  if (l) switchTo('list:' + l.id);
 }
 
 async function renameList(id) {
@@ -2015,7 +2126,7 @@ el.rows.addEventListener('click', (e) => {
   const it = src.items[idx];
   const actEl = e.target.closest('[data-act]');
   const act = actEl?.dataset.act;
-  if (act === 'flag') { e.stopPropagation(); openFlagPop(it.s, actEl); return; }
+  if (act === 'flag') { e.stopPropagation(); openFlagPop(it.s, actEl.getBoundingClientRect()); return; }
   if (act === 'del') {
     e.stopPropagation();
     if (row.classList.contains('removing')) return;   // a second click on the same ×
@@ -2027,6 +2138,13 @@ el.rows.addEventListener('click', (e) => {
   el.viewport.focus({ preventScroll: true });
   if (it.sec) { toggleSection(idx); return; }
   showOnChart(it.s);
+});
+// Right-click a symbol: the same popup as its bookmark, at the pointer.
+el.rows.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.row.sym');
+  if (!row || e.target.closest('input')) return;   // a note keeps the browser's own menu
+  e.preventDefault();
+  openFlagPop(row.dataset.sym, { left: e.clientX, top: e.clientY, bottom: e.clientY });
 });
 el.rows.addEventListener('dblclick', (e) => {
   const row = e.target.closest('.row');
@@ -2302,12 +2420,13 @@ document.addEventListener('mousedown', (e) => {
   if (!el.menu.hidden && !e.target.closest('.menu-wrap')) el.menu.hidden = true;
   if (!el.listMenu.hidden && !e.target.closest('#listMenu, #listName')) closeListMenu();
   if (!el.flagPop.hidden && !e.target.closest('#flagPop, .flag')) el.flagPop.hidden = true;
+  if (!el.ssMenu.hidden && !e.target.closest('#ssMenu, #ssTarget')) closeSsMenu();
 });
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!el.dlg.hidden) { closeDialog(dlgCancelValue()); return; }
-    if (!el.flagPop.hidden || !el.menu.hidden || !el.listMenu.hidden) { closePops(); return; }
+    if (!el.flagPop.hidden || !el.menu.hidden || !el.listMenu.hidden || !el.ssMenu.hidden) { closePops(); return; }
     if (!el.ss.hidden) closeSearch();
     return;
   }

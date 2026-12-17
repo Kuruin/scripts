@@ -40,8 +40,11 @@ Each row shows the ticker on the left and the price over its change (points and 
 - A single word is tried as a ticker first, in any case (`aapl`, `INFOSYS`, `Infosys`). If your usual exchange has no ticker by that name, a company called that is used instead (`INFOSYS` → `NSE:INFY`, `NESTLE` → `NSE:NESTLEIND`), before tickers on other exchanges (`AAPL` → `NASDAQ:AAPL`).
 - Everything typed, pasted or imported is checked against TradingView. Tickers without an exchange (`SSWL`) are matched to the right one, preferring the exchange your other symbols use. Tickers written with a dash are matched to TradingView's spelling (`NSE:BAJAJ-AUTO` becomes `NSE:BAJAJ_AUTO`). Anything TradingView doesn't list is taken back out, and a popup says how many weren't added, with a **Copy** button to copy them. Duplicates and a full list are reported too.
 
+- **Choose the list to add to**: the search panel adds to the list on screen. Click **to <list>** at its top to add to another watchlist or tag list, or to a new one, without leaving the list you're on.
+
 ### Lists, sections and tags
 
+- **Add a symbol to other lists**: right-click a row, or click its bookmark. Your watchlists are ticked where the symbol already is; click one to add it, or a ticked one to take it out. The popup closes once it's done. **New list** creates a list with the symbol in it.
 - **Switch lists** by clicking the list name. Hover a list in the dropdown to rename or delete it. The selected list is highlighted.
 - **Sections** (⋯ menu → Add section) group symbols inside a list. Click a section to collapse it, double-click to rename.
 - **Tags**: click the bookmark on a row to tag it red, blue, green, orange or purple. Each colour is its own list in the dropdown, collecting tagged symbols from every watchlist.
